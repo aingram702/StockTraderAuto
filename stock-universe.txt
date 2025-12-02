@@ -1,0 +1,12 @@
+NVDA - NVIDIA
+RGTI - Regetti
+KTOS - Kratos
+CRWD - Crowdstrike
+AMD - AMD
+PLTR - Palantir
+IBM - IBM
+IONQ - IonQ
+FRMI - Fermi
+LHX - L3Harris
+RTX - Raytheon
+LMT - Lockheed
