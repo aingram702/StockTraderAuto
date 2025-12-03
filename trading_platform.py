@@ -25,6 +25,7 @@ from risk_manager import RiskManager, RiskLimits, RiskException
 from notification_system import notification_system, NotificationLevel
 from market_hours import market_hours
 from transaction_viewer import open_transaction_viewer
+from chart_components import PortfolioChart
 
 # Ensure required directories exist
 config.ensure_directories()
@@ -680,7 +681,7 @@ class TradingPlatform(ctk.CTk):
         )
         self.total_trades_label.pack(pady=5)
         
-        # Chart placeholder
+        # Equity curve chart
         chart_frame = ctk.CTkFrame(tab)
         chart_frame.grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
         
@@ -690,8 +691,9 @@ class TradingPlatform(ctk.CTk):
             font=ctk.CTkFont(size=16, weight="bold")
         ).pack(pady=10)
         
-        self.equity_chart_container = ctk.CTkFrame(chart_frame)
-        self.equity_chart_container.pack(padx=10, pady=10, fill="both", expand=True)
+        # Initialize portfolio chart
+        self.equity_chart = PortfolioChart(chart_frame, width=10, height=4)
+        self.equity_chart.pack(padx=10, pady=10, fill="both", expand=True)
     
     def setup_settings_tab(self):
         """Setup application settings"""
@@ -878,6 +880,9 @@ class TradingPlatform(ctk.CTk):
             
             # Update market overview
             self.update_market_overview()
+            
+            # Update analytics charts
+            self.update_analytics_charts()
             
             # Log success
             system_logger.debug(f"Data refreshed: {len(positions)} positions")
@@ -1253,18 +1258,6 @@ class TradingPlatform(ctk.CTk):
                                 text_color=color
                             )
                     
-                    elif update_type == 'dashboard_portfolio':
-                        # Update portfolio summary textbox
-                        if hasattr(self, 'portfolio_text'):
-                            self.portfolio_text.delete("1.0", "end")
-                            self.portfolio_text.insert("1.0", data)
-                    
-                    elif update_type == 'dashboard_overview':
-                        # Update market overview textbox
-                        if hasattr(self, 'market_status_text'):
-                            self.market_status_text.delete("1.0", "end")
-                            self.market_status_text.insert("1.0", data)
-                    
                     continue
                 
                 # Handle old tuple-style messages
@@ -1277,11 +1270,46 @@ class TradingPlatform(ctk.CTk):
                     symbol, df = data
                     self.display_chart(symbol, df)
                 
+                elif update_type == 'dashboard_portfolio':
+                    # Update portfolio summary textbox
+                    if hasattr(self, 'portfolio_text'):
+                        self.portfolio_text.delete("1.0", "end")
+                        self.portfolio_text.insert("1.0", data)
+                
+                elif update_type == 'dashboard_overview':
+                    # Update market overview textbox
+                    if hasattr(self, 'market_status_text'):
+                        self.market_status_text.delete("1.0", "end")
+                        self.market_status_text.insert("1.0", data)
+                
                 elif update_type == 'log':
                     self.auto_log.insert("end", data)
                     self.auto_log.see("end")
                     self.activity_text.insert("end", data)
                     self.activity_text.see("end")
+                
+                elif update_type == 'equity_chart':
+                    # Update equity curve chart
+                    timestamps, equity_values = data
+                    if hasattr(self, 'equity_chart'):
+                        self.equity_chart.update(timestamps, equity_values)
+                
+                elif update_type == 'performance_metrics':
+                    # Update performance metrics labels
+                    stats = data
+                    if hasattr(self, 'total_pl_label'):
+                        total_pl = stats.get('total_pnl', 0)
+                        color = "green" if total_pl >= 0 else "red"
+                        self.total_pl_label.configure(
+                            text=f"${total_pl:,.2f}",
+                            text_color=color
+                        )
+                    if hasattr(self, 'win_rate_label'):
+                        win_rate = stats.get('win_rate', 0)
+                        self.win_rate_label.configure(text=f"{win_rate:.1f}%")
+                    if hasattr(self, 'total_trades_label'):
+                        total_trades = stats.get('total_trades', 0)
+                        self.total_trades_label.configure(text=str(total_trades))
                 
                 elif update_type == 'error':
                     messagebox.showerror("Error", data)
@@ -1346,14 +1374,31 @@ class TradingPlatform(ctk.CTk):
         self.positions_tree.tag_configure('loss', foreground='red')
     
     def update_dashboard_portfolio(self, account, positions):
-        """Update portfolio summary on dashboard"""
+        """Update portfolio summary on dashboard with enhanced visuals"""
         try:
-            portfolio_text = f"Account Summary:\n{'='*40}\n"
-            portfolio_text += f"Cash:      ${account['cash_balance']:,.2f}\n"
-            portfolio_text += f"Portfolio: ${account['portfolio_value']:,.2f}\n"
-            portfolio_text += f"Equity:    ${account['equity']:,.2f}\n"
-            portfolio_text += f"Day P&L:   ${account['day_pl']:,.2f}\n\n"
-            portfolio_text += f"Positions: {len(positions)}\n{'='*40}\n"
+            portfolio_text = "=" * 45 + "\n"
+            portfolio_text += "  💼 ACCOUNT SUMMARY\n"
+            portfolio_text += "=" * 45 + "\n"
+            portfolio_text += f"Cash:      ${account['cash_balance']:>12,.2f}\n"
+            portfolio_text += f"Portfolio: ${account['portfolio_value']:>12,.2f}\n"
+            portfolio_text += f"Equity:    ${account['equity']:>12,.2f}\n"
+            
+            # Day P&L with emoji
+            day_pl = account['day_pl']
+            if day_pl > 0:
+                pl_emoji = "📈"
+                pl_sign = "+"
+            elif day_pl < 0:
+                pl_emoji = "📉"
+                pl_sign = ""
+            else:
+                pl_emoji = "➖"
+                pl_sign = " "
+            portfolio_text += f"Day P&L:   {pl_emoji} {pl_sign}${day_pl:,.2f}\n\n"
+            
+            portfolio_text += "=" * 45 + "\n"
+            portfolio_text += f"  📊 POSITIONS ({len(positions)})\n"
+            portfolio_text += "=" * 45 + "\n"
             
             if positions:
                 for pos in positions[:5]:  # Show top 5
@@ -1363,8 +1408,18 @@ class TradingPlatform(ctk.CTk):
                     pnl = pos['unrealized_pl']
                     pnl_pct = pos['unrealized_plpc'] * 100
                     
-                    portfolio_text += f"\n{symbol}: {qty:.0f} @ ${current:.2f}\n"
-                    portfolio_text += f"  P&L: ${pnl:,.2f} ({pnl_pct:+.2f}%)\n"
+                    # Position P&L emoji
+                    if pnl > 0:
+                        pos_emoji = "✅"
+                    elif pnl < 0:
+                        pos_emoji = "❌"
+                    else:
+                        pos_emoji = "➖"
+                    
+                    portfolio_text += f"\n{pos_emoji} {symbol}: {qty:.0f} @ ${current:.2f}\n"
+                    portfolio_text += f"   P&L: ${pnl:>8,.2f} ({pnl_pct:>6.2f}%)\n"
+            else:
+                portfolio_text += "\nNo open positions\n"
             
             # Use queue for thread-safe UI update
             self.update_queue.put(('dashboard_portfolio', portfolio_text))
@@ -1372,23 +1427,85 @@ class TradingPlatform(ctk.CTk):
             system_logger.error(f"Error updating portfolio: {str(e)}")
     
     def update_market_overview(self):
-        """Update market overview on dashboard"""
+        """Update market overview on dashboard with strategy info"""
         try:
-            overview_text = f"Market Status:\n{'='*40}\n"
+            overview_text = "=" * 45 + "\n"
+            overview_text += "  📊 MARKET STATUS\n"
+            overview_text += "=" * 45 + "\n"
+            
             status = market_hours.get_market_status()
             event, seconds = market_hours.get_next_market_event()
             time_str = market_hours.format_time_remaining(seconds) if seconds else "N/A"
             
-            overview_text += f"Status: {status}\n"
+            # Market status with emoji
+            if status == "OPEN":
+                status_emoji = "🟢"
+            else:
+                status_emoji = "🔴"
+            
+            overview_text += f"{status_emoji} Status: {status}\n"
             if event:
-                overview_text += f"Next: {time_str}\n"
-            overview_text += f"\nSymbols: {len(self.data_manager.stock_universe)}\n"
-            overview_text += f"Auto-Refresh: {'ON' if self.auto_refresh_active else 'OFF'}\n"
+                event_name = "Close" if event == "MARKET_CLOSE" else "Open"
+                overview_text += f"⏰ Next {event_name}: {time_str}\n"
+            
+            overview_text += f"\n📈 Symbols: {len(self.data_manager.stock_universe)}\n"
+            refresh_status = "✅ ON" if self.auto_refresh_active else "❌ OFF"
+            overview_text += f"🔄 Auto-Refresh: {refresh_status}\n"
+            
+            # Strategy Settings
+            overview_text += "\n" + "=" * 45 + "\n"
+            overview_text += "  ⚙️  STRATEGY SETTINGS\n"
+            overview_text += "=" * 45 + "\n"
+            
+            if hasattr(self, 'strategy_engine'):
+                strategy = self.strategy_engine
+                overview_text += f"Max Positions: {strategy.max_positions}\n"
+                overview_text += f"Position Size: {strategy.position_size*100:.0f}% of equity\n"
+                overview_text += f"Risk/Trade: {config.RISK_PER_TRADE*100:.1f}%\n"
+                overview_text += f"\n🎯 ADX Filter: {'ON' if config.USE_ADX_FILTER else 'OFF'}\n"
+                if config.USE_ADX_FILTER:
+                    overview_text += f"   Min ADX: {config.MIN_ADX_FOR_TRADE}\n"
+                overview_text += f"\n💨 ATR Sizing: {'ON' if config.USE_ATR_POSITION_SIZING else 'OFF'}\n"
+                if config.USE_ATR_POSITION_SIZING:
+                    overview_text += f"   Stop: {config.ATR_STOP_MULTIPLIER}x ATR\n"
+                    overview_text += f"   Target: {config.ATR_TARGET_MULTIPLIER}x ATR\n"
             
             # Use queue for thread-safe UI update
             self.update_queue.put(('dashboard_overview', overview_text))
         except Exception as e:
             system_logger.error(f"Error updating market overview: {str(e)}")
+    
+    def update_analytics_charts(self):
+        """Update analytics charts with latest data"""
+        try:
+            # Get portfolio snapshots from database (correct method name)
+            snapshots = self.database.get_portfolio_history(days=30)
+            
+            if snapshots and len(snapshots) > 0:
+                # Extract timestamps and equity values
+                timestamps = [snapshot['timestamp'] for snapshot in snapshots]
+                equity_values = [snapshot['equity'] for snapshot in snapshots]
+                
+                # Update equity chart via queue (thread-safe)
+                self.update_queue.put(('equity_chart', (timestamps, equity_values)))
+                
+                # Calculate and update performance metrics (correct method name)
+                stats = self.database.get_trading_statistics()
+                if stats:
+                    # Map to expected format for UI
+                    performance_stats = {
+                        'total_pnl': stats.get('total_pl', 0),
+                        'win_rate': stats.get('win_rate', 0),
+                        'total_trades': stats.get('total_trades', 0)
+                    }
+                    self.update_queue.put(('performance_metrics', performance_stats))
+                
+                system_logger.debug(f"Analytics charts updated with {len(snapshots)} data points")
+            else:
+                system_logger.debug("No portfolio snapshots available for chart update")
+                
+        except Exception as e:
+            system_logger.error(f"Error updating analytics charts: {str(e)}")
     
     def _update_textbox(self, textbox, content):
         """Safely update textbox content"""
@@ -1399,19 +1516,79 @@ class TradingPlatform(ctk.CTk):
             pass
     
     def display_scan_results(self, opportunities):
-        """Display market scan results"""
+        """Display market scan results with enhanced metrics"""
         self.signals_text.delete("1.0", "end")
         
         if not opportunities:
             self.signals_text.insert("1.0", "No opportunities found")
             return
         
+        # Header
+        header = "=" * 50 + "\n"
+        header += "  TRADING OPPORTUNITIES (Top 10)\n"
+        header += "=" * 50 + "\n\n"
+        self.signals_text.insert("end", header)
+        
         for i, opp in enumerate(opportunities[:10], 1):
+            # Action emoji and symbol
             emoji = "📈" if opp['action'] == 'BUY' else "📉"
-            text = f"{i}. {emoji} {opp['symbol']} - {opp['action']}\n"
-            text += f"   Price: ${opp['price']:.2f}\n"
-            text += f"   Confidence: {opp['confidence']:.0f}%\n"
-            text += f"   Score: {opp['score']}\n\n"
+            
+            # Trend strength emoji and color coding
+            adx = opp.get('adx', 0)
+            trend_strength = opp.get('trend_strength', 'UNKNOWN')
+            
+            if trend_strength == 'WEAK':
+                trend_emoji = "⚪"  # Weak
+                conf_color = "gray"
+            elif trend_strength == 'DEVELOPING':
+                trend_emoji = "🟡"  # Developing
+                conf_color = "yellow"
+            elif trend_strength == 'STRONG':
+                trend_emoji = "🟢"  # Strong
+                conf_color = "green"
+            else:  # VERY_STRONG
+                trend_emoji = "🔴"  # Very strong (possibly exhaustion)
+                conf_color = "orange"
+            
+            # Confidence level
+            confidence = opp['confidence']
+            if confidence >= 75:
+                conf_emoji = "🔥"  # High confidence
+            elif confidence >= 50:
+                conf_emoji = "✅"  # Good confidence  
+            else:
+                conf_emoji = "⚠️"  # Lower confidence
+            
+            # Build display string
+            text = f"{i}. {emoji} {opp['symbol']} - {opp['action']} {conf_emoji}\n"
+            text += f"   Price: ${opp['price']:.2f} | Confidence: {confidence:.0f}%\n"
+            
+            # ADX and Trend Strength
+            text += f"   {trend_emoji} Trend: {trend_strength} (ADX: {adx:.1f})\n"
+            
+            # ATR Volatility
+            atr_pct = opp.get('atr_percent', 0)
+            atr = opp.get('atr', 0)
+            if atr > 0:
+                text += f"   💨 Volatility: {atr_pct:.1f}% (ATR: ${atr:.2f})\n"
+            
+            # RSI
+            rsi = opp.get('rsi', 0)
+            if rsi > 0:
+                if rsi < 30:
+                    rsi_status = "OVERSOLD 📊"
+                elif rsi > 70:
+                    rsi_status = "OVERBOUGHT 📊"
+                else:
+                    rsi_status = f"{rsi:.0f}"
+                text += f"   RSI: {rsi_status}\n"
+            
+            # Signals summary
+            signals = opp.get('signals', [])
+            if signals:
+                text += f"   Signals: {', '.join(signals[:3])}\n"
+            
+            text += "\n"
             
             self.signals_text.insert("end", text)
     
@@ -1537,6 +1714,13 @@ class TradingPlatform(ctk.CTk):
                     
                     # Save snapshot to database
                     self.database.save_portfolio_snapshot(account, positions)
+                    
+                    # Update dashboard displays
+                    self.update_dashboard_portfolio(account, positions)
+                    self.update_market_overview()
+                    
+                    # Update analytics charts
+                    self.update_analytics_charts()
                     
                     system_logger.debug("Auto-refresh: Data updated")
                     

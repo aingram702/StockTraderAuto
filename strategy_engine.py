@@ -5,9 +5,9 @@ Enhanced trading strategy engine with backtesting and performance tracking.
 """
 
 import yfinance as yf
-from ta.trend import SMAIndicator, MACD
+from ta.trend import SMAIndicator, MACD, ADXIndicator
 from ta.momentum import RSIIndicator
-from ta.volatility import BollingerBands
+from ta.volatility import BollingerBands, AverageTrueRange
 import time
 from typing import Dict, Any, Optional, List
 import pandas as pd
@@ -115,6 +115,17 @@ class StrategyEngine:
             df['Returns'] = df['Close'].pct_change()
             df['Momentum'] = df['Close'].pct_change(periods=10)
             
+            # ATR - Average True Range (for volatility measurement)
+            atr = AverageTrueRange(df['High'], df['Low'], df['Close'], window=14)
+            df['ATR'] = atr.average_true_range()
+            df['ATR_Percent'] = (df['ATR'] / df['Close']) * 100  # ATR as % of price
+            
+            # ADX - Average Directional Index (for trend strength)
+            adx = ADXIndicator(df['High'], df['Low'], df['Close'], window=14)
+            df['ADX'] = adx.adx()
+            df['ADX_Pos'] = adx.adx_pos()  # Positive directional indicator
+            df['ADX_Neg'] = adx.adx_neg()  # Negative directional indicator
+            
             return df
             
         except Exception as e:
@@ -144,45 +155,77 @@ class StrategyEngine:
             latest = df.iloc[-1]
             prev = df.iloc[-2]
             
+            # Check for data quality
+            if pd.isna(latest['ADX']) or pd.isna(latest['ATR']):
+                system_logger.warning(f"Missing ADX or ATR data for {symbol}")
+                return None
+            
             score = 0
             signals = []
             confidence_factors = []
             
-            # Trend Analysis (Weight: 30%)
+            # ADX Trend Strength Filter (CRITICAL - filters weak trends)
+            adx_value = latest['ADX']
+            trend_strength = "WEAK"
+            
+            if adx_value < 20:
+                # Weak/choppy market - reduce all signals
+                trend_strength = "WEAK"
+                score_multiplier = 0.5  # Reduce score in choppy markets
+            elif adx_value < 25:
+                # Developing trend
+                trend_strength = "DEVELOPING"
+                score_multiplier = 0.75
+            elif adx_value < 40:
+                # Strong trend
+                trend_strength = "STRONG"
+                score_multiplier = 1.0
+            else:
+                # Very strong trend (possibly exhaustion)
+                trend_strength = "VERY_STRONG"
+                score_multiplier = 0.9
+            
+            # Trend Direction Analysis (Weight: 35%)
             if latest['Close'] > latest['SMA_20'] > latest['SMA_50']:
-                score += 3
-                signals.append("Uptrend (SMA)")
-                confidence_factors.append(0.3)
+                raw_score = 4
+                if latest['ADX_Pos'] > latest['ADX_Neg']:  # Confirm with ADX directional
+                    raw_score += 1
+                score += int(raw_score * score_multiplier)
+                signals.append(f"Uptrend (SMA) - ADX:{adx_value:.1f}")
+                confidence_factors.append(0.35)
             elif latest['Close'] < latest['SMA_20'] < latest['SMA_50']:
-                score -= 3
-                signals.append("Downtrend (SMA)")
-                confidence_factors.append(0.3)
+                raw_score = -4
+                if latest['ADX_Neg'] > latest['ADX_Pos']:  # Confirm with ADX directional
+                    raw_score -= 1
+                score += int(raw_score * score_multiplier)
+                signals.append(f"Downtrend (SMA) - ADX:{adx_value:.1f}")
+                confidence_factors.append(0.35)
             
             # MACD Analysis (Weight: 25%)
             if latest['MACD'] > latest['MACD_Signal'] and prev['MACD'] <= prev['MACD_Signal']:
-                score += 3
+                score += int(4 * score_multiplier)
                 signals.append("MACD bullish crossover")
                 confidence_factors.append(0.25)
             elif latest['MACD'] < latest['MACD_Signal'] and prev['MACD'] >= prev['MACD_Signal']:
-                score -= 3
+                score += int(-4 * score_multiplier)
                 signals.append("MACD bearish crossover")
                 confidence_factors.append(0.25)
             elif latest['MACD'] > latest['MACD_Signal']:
-                score += 2
+                score += int(2 * score_multiplier)
                 signals.append("MACD bullish")
                 confidence_factors.append(0.15)
             else:
-                score -= 2
+                score += int(-2 * score_multiplier)
                 confidence_factors.append(0.15)
             
             # RSI Analysis (Weight: 20%)
             if latest['RSI'] < 30:
-                score += 2
-                signals.append("RSI oversold")
+                score += int(3 * score_multiplier)
+                signals.append(f"RSI oversold ({latest['RSI']:.1f})")
                 confidence_factors.append(0.2)
             elif latest['RSI'] > 70:
-                score -= 2
-                signals.append("RSI overbought")
+                score += int(-3 * score_multiplier)
+                signals.append(f"RSI overbought ({latest['RSI']:.1f})")
                 confidence_factors.append(0.2)
             elif 40 < latest['RSI'] < 60:
                 # Neutral RSI
@@ -190,34 +233,47 @@ class StrategyEngine:
             
             # Bollinger Bands (Weight: 15%)
             if latest['Close'] < latest['BB_Low']:
-                score += 1
+                score += int(2 * score_multiplier)
                 signals.append("Below lower BB")
                 confidence_factors.append(0.15)
             elif latest['Close'] > latest['BB_High']:
-                score -= 1
+                score += int(-2 * score_multiplier)
                 signals.append("Above upper BB")
                 confidence_factors.append(0.15)
             
             # Volume Analysis (Weight: 10%)
             if latest['Volume'] > latest['Volume_SMA'] * 1.5:
                 if score > 0:
-                    score += 1
+                    score += int(2 * score_multiplier)
                     signals.append("High volume confirmation")
                 else:
-                    score -= 1
+                    score += int(-2 * score_multiplier)
                     signals.append("High volume warning")
                 confidence_factors.append(0.1)
             
-            # Determine action
-            if score >= 5:
-                action = 'BUY'
-            elif score <= -5:
-                action = 'SELL'
+            # Determine action with stricter thresholds
+            # Only trade in strong enough trends (ADX > 20)
+            if adx_value >= 20:
+                if score >= 8:
+                    action = 'BUY'
+                elif score <= -8:
+                    action = 'SELL'
+                else:
+                    action = 'HOLD'
             else:
+                # Choppy market - don't trade
                 action = 'HOLD'
+                signals.append(f"Market too choppy (ADX: {adx_value:.1f})")
             
-            # Calculate confidence
-            confidence = min(abs(score) / 10 * 100, 100)
+            # Calculate confidence (0-100)
+            max_score = 15  # New maximum possible score
+            base_confidence = min(abs(score) / max_score * 100, 100)
+            
+            # Boost confidence for strong trends
+            if adx_value > 30:
+                base_confidence *= 1.2
+            
+            confidence = min(base_confidence, 100)
             
             signal = {
                 'action': action,
@@ -230,7 +286,11 @@ class StrategyEngine:
                 'macd_signal': latest['MACD_Signal'],
                 'sma_20': latest['SMA_20'],
                 'sma_50': latest['SMA_50'],
-                'volume_ratio': latest['Volume'] / latest['Volume_SMA'] if latest['Volume_SMA'] > 0 else 1
+                'volume_ratio': latest['Volume'] / latest['Volume_SMA'] if latest['Volume_SMA'] > 0 else 1,
+                'adx': adx_value,
+                'trend_strength': trend_strength,
+                'atr': latest['ATR'],
+                'atr_percent': latest['ATR_Percent']
             }
             
             self.signals_generated += 1
@@ -327,24 +387,49 @@ class StrategyEngine:
                 
                 # Only buy if we don't have this position
                 if action == 'BUY' and symbol not in current_symbols:
-                    # Calculate position size
-                    position_value = equity * self.position_size
                     price = opp['price']
-                    qty = int(position_value / price)
+                    atr = opp.get('atr', price * 0.02)  # Fallback to 2% if no ATR
+                    atr_percent = opp.get('atr_percent', 2.0)
+                    
+                    # ATR-BASED POSITION SIZING
+                    # Risk a fixed percentage of equity per trade (default 1%)
+                    risk_per_trade = equity * 0.01  # 1% risk per trade
+                    
+                    # Calculate position size based on ATR
+                    # Stop will be placed at 2x ATR below entry
+                    atr_stop_distance = atr * 2.0
+                    
+                    # Position size = Risk Amount / Stop Distance
+                    # This ensures consistent risk regardless of volatility
+                    qty_by_risk = int(risk_per_trade / atr_stop_distance)
+                    
+                    # Also limit by maximum position size (% of equity)
+                    max_position_value = equity * self.position_size
+                    qty_by_max_size = int(max_position_value / price)
+                    
+                    # Use the smaller of the two to ensure both constraints
+                    qty = min(qty_by_risk, qty_by_max_size)
                     
                     if qty > 0:
-                        # Calculate targets
-                        take_profit = price * (1 + self.take_profit)
-                        stop_loss = price * (1 - self.stop_loss)
+                        # Calculate ATR-based dynamic targets
+                        # Stop loss: 2x ATR below entry (adapts to volatility)
+                        stop_loss = price - (atr * 2.0)
+                        
+                        # Take profit: 3x ATR above entry (2:1 reward:risk at minimum)
+                        # Or use configured take_profit if larger
+                        atr_take_profit = price + (atr * 3.0)
+                        pct_take_profit = price * (1 + self.take_profit)
+                        take_profit = max(atr_take_profit, pct_take_profit)
                         
                         if dry_run:
                             trading_logger.info(
                                 f"DRY RUN: Would BUY {qty} {symbol} @ ${price:.2f} "
-                                f"(TP: ${take_profit:.2f}, SL: ${stop_loss:.2f})"
+                                f"(ATR: ${atr:.2f}, {atr_percent:.1f}% | "
+                                f"TP: ${take_profit:.2f}, SL: ${stop_loss:.2f})"
                             )
                         else:
                             try:
-                                # Place bracket order
+                                # Place bracket order with ATR-based stops
                                 order = self.trader.place_bracket_order(
                                     symbol=symbol,
                                     quantity=qty,
@@ -358,11 +443,21 @@ class StrategyEngine:
                                     'action': 'BUY',
                                     'quantity': qty,
                                     'price': price,
+                                    'atr': atr,
+                                    'atr_percent': atr_percent,
+                                    'stop_loss': stop_loss,
+                                    'take_profit': take_profit,
+                                    'risk_reward_ratio': (take_profit - price) / (price - stop_loss),
                                     'order_id': order['id']
                                 })
                                 
                                 current_symbols.add(symbol)
                                 self.trades_executed += 1
+                                
+                                trading_logger.info(
+                                    f"✓ EXECUTED: BUY {qty} {symbol} @ ${price:.2f} "
+                                    f"(ADX: {opp.get('adx', 0):.1f}, ATR: {atr_percent:.1f}%)"
+                                )
                                 
                             except Exception as e:
                                 system_logger.error(f"Failed to execute trade for {symbol}: {str(e)}")

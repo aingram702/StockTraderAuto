@@ -47,10 +47,20 @@ CACHE_MAX_SIZE = 1000  # maximum cache entries
 # Trading Settings
 DEFAULT_MAX_POSITIONS = 3
 DEFAULT_POSITION_SIZE = 0.10  # 10% of portfolio
-DEFAULT_STOP_LOSS = 0.08  # 8%
-DEFAULT_TAKE_PROFIT = 0.15  # 15%
+DEFAULT_STOP_LOSS = 0.08  # 8% (fallback if ATR-based fails)
+DEFAULT_TAKE_PROFIT = 0.15  # 15% (fallback if ATR-based fails)
 MIN_POSITION_SIZE = 0.01  # 1%
 MAX_POSITION_SIZE = 0.50  # 50%
+
+# Enhanced Strategy Settings (NEW)
+USE_ATR_POSITION_SIZING = True  # Use volatility-based position sizing
+USE_ADX_FILTER = True  # Filter trades by trend strength
+MIN_ADX_FOR_TRADE = 20  # Minimum ADX to enter trades (avoid choppy markets)
+ATR_STOP_MULTIPLIER = 2.0  # Stop loss = ATR * this multiplier
+ATR_TARGET_MULTIPLIER = 3.0  # Take profit = ATR * this multiplier (min 2:1 R:R) 
+RISK_PER_TRADE = 0.01  # Risk 1% of equity per trade
+STRONG_TREND_ADX = 30  # ADX above this = strong trend (boost confidence)
+
 
 # Risk Management
 MAX_DAILY_LOSS = 0.05  # 5% of account value
