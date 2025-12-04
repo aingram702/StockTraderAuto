@@ -37,20 +37,34 @@ API_RETRY_DELAY = 1  # seconds
 
 # Rate Limiting
 RATE_LIMIT_CALLS = 200  # calls per minute
-RATE_LIMIT_WINDOW = 60  # seconds
+RATE_LIMIT_WINDOW = 60  # Trading Platform Configuration
 
-# Cache Settings
-CACHE_TTL_QUOTE = 5  # seconds for real-time quotes
-CACHE_TTL_HISTORICAL = 300  # seconds for historical data
-CACHE_MAX_SIZE = 1000  # maximum cache entries
+# General Settings
+DEBUG_MODE = True
+LOG_LEVEL = 'INFO'
+DRY_RUN = False  # Set to True to simulate trades without executing (IMPORTANT)
 
-# Trading Settings
-DEFAULT_MAX_POSITIONS = 3
-DEFAULT_POSITION_SIZE = 0.10  # 10% of portfolio
-DEFAULT_STOP_LOSS = 0.08  # 8% (fallback if ATR-based fails)
-DEFAULT_TAKE_PROFIT = 0.15  # 15% (fallback if ATR-based fails)
-MIN_POSITION_SIZE = 0.01  # 1%
-MAX_POSITION_SIZE = 0.50  # 50%
+# Database
+DATABASE_PATH = 'trading_data.db'
+
+# Data Management
+CACHE_DIRECTORY = 'data_cache'
+ENSURE_MARKET_HOURS_DATA = True  # Always fetch fresh data during market hours
+
+# Stock Universe
+STOCK_UNIVERSE_FILE = 'stock_universe.json'
+
+# Number of stocks in the trading universe
+UNIVERSE_SIZE = 100
+
+# Trading Parameters
+DEFAULT_MAX_POSITIONS = 3  # Maximum simultaneous positions
+DEFAULT_POSITION_SIZE = 0.30  # 30% of equity per position (before ATR adjustment)
+DEFAULT_STOP_LOSS = 0.03  # 3% stop loss (fallback if ATR not used)
+DEFAULT_TAKE_PROFIT = 0.06  # 6% take profit (fallback if ATR not used)
+
+# Position Sizing
+MAX_POSITION_SIZE = 0.30  # Maximum 30% of equity in one position
 
 # Enhanced Strategy Settings (NEW)
 USE_ATR_POSITION_SIZING = True  # Use volatility-based position sizing
@@ -61,11 +75,21 @@ ATR_TARGET_MULTIPLIER = 3.0  # Take profit = ATR * this multiplier (min 2:1 R:R)
 RISK_PER_TRADE = 0.01  # Risk 1% of equity per trade
 STRONG_TREND_ADX = 30  # ADX above this = strong trend (boost confidence)
 
+# Entry Filters (NEW - Profit Maximization)
+REQUIRE_VOLUME_CONFIRMATION = True  # Require above-average volume
+MIN_VOLUME_MULTIPLE = 1.5  # Volume must be 1.5x average
+REQUIRE_ADX_RISING = True  # Require ADX to be rising (trend strengthening)
+
+# Trade Limiting (NEW - Prevent Overtrading)
+MAX_DAILY_TRADES = 10  # Maximum number of trades per day
+TRADE_COOLDOWN_MINUTES = 5  # Minutes to wait before trading same symbol again
+
 
 # Risk Management
 MAX_DAILY_LOSS = 0.05  # 5% of account value
 MAX_POSITION_CONCENTRATION = 0.30  # 30% per symbol
 MIN_ACCOUNT_BALANCE = 1000  # Minimum account balance to trade
+MAX_DRAWDOWN_THRESHOLD = 0.15  # 15% - Circuit breaker threshold
 
 # UI Settings
 WINDOW_WIDTH = 1400

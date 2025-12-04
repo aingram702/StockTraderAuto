@@ -43,6 +43,19 @@ class RiskManager:
         self.daily_start_equity = None
         self.daily_trades = []
         self.risk_alerts = []
+        
+        # Drawdown tracking
+        self.peak_equity = None
+        self.max_drawdown = 0.0
+        self.current_drawdown = 0.0
+        self.trading_halted = False
+        self.halt_reason = None
+        
+        # Trade limiting (NEW - prevent overtrading)
+        self.daily_trade_count = 0
+        self.max_daily_trades = config.MAX_DAILY_TRADES if hasattr(config, 'MAX_DAILY_TRADES') else 10
+        self.last_trade_times = {}  # symbol -> timestamp for cooldown
+        self.cooldown_minutes = config.TRADE_COOLDOWN_MINUTES if hasattr(config, 'TRADE_COOLDOWN_MINUTES') else 5
     
     def set_daily_start_equity(self, equity: float):
         """
@@ -216,10 +229,30 @@ class RiskManager:
         equity = account_data.get('equity', 0)
         cash = account_data.get('cash_balance', 0)
         
+        # Check circuit breaker FIRST
+        trading_allowed, msg = self.check_circuit_breaker(equity)
+        if not trading_allowed:
+            raise RiskException(msg)
+        
         # Check daily loss limit
         within_limit, msg = self.check_daily_loss_limit(equity)
         if not within_limit:
             raise RiskException(msg)
+        
+        # Check daily trade limit (NEW - prevent overtrading)
+        if self.daily_trade_count >= self.max_daily_trades:
+            msg = f"Daily trade limit reached ({self.daily_trade_count}/{self.max_daily_trades})"
+            trading_logger.warning(msg)
+            raise RiskException(msg)
+        
+        # Check cooldown period (NEW - prevent rapid trading same symbol)
+        if symbol in self.last_trade_times:
+            last_trade = self.last_trade_times[symbol]
+            time_since_last = (datetime.now() - last_trade).total_seconds() / 60
+            if time_since_last < self.cooldown_minutes:
+                msg = f"Cooldown active for {symbol}: {self.cooldown_minutes - time_since_last:.1f}min remaining"
+                trading_logger.info(msg)
+                return False, msg
         
         # Check minimum balance
         within_limit, msg = self.check_minimum_balance(cash)
@@ -357,13 +390,100 @@ class RiskManager:
             'max_positions': self.limits.max_positions,
             'position_utilization': position_utilization,
             'portfolio_heat': portfolio_heat,
+            'current_drawdown': self.current_drawdown * 100,
+            'max_drawdown': self.max_drawdown * 100,
+            'peak_equity': self.peak_equity,
+            'trading_halted': self.trading_halted,
+            'halt_reason': self.halt_reason,
             'risk_alerts': self.risk_alerts[-10:],  # Last 10 alerts
-            'status': 'OK' if not self.risk_alerts else 'WARNING'
+            'status': 'HALTED' if self.trading_halted else ('WARNING' if self.risk_alerts else 'OK')
         }
     
+    def update_drawdown(self, current_equity: float) -> None:
+        """
+        Update drawdown tracking.
+        
+        Args:
+            current_equity: Current account equity
+        """
+        # Initialize peak if needed
+        if self.peak_equity is None:
+            self.peak_equity = current_equity
+            return
+        
+        # Update peak if new high
+        if current_equity > self.peak_equity:
+            self.peak_equity = current_equity
+            self.current_drawdown = 0.0
+        else:
+            # Calculate drawdown from peak
+            drawdown = (self.peak_equity - current_equity) / self.peak_equity
+            self.current_drawdown = drawdown
+            
+            # Update max drawdown if necessary
+            if drawdown > self.max_drawdown:
+                self.max_drawdown = drawdown
+                system_logger.warning(
+                    f"New max drawdown: {drawdown*100:.2f}% "
+                    f"(Peak: ${self.peak_equity:.2f}, Current: ${current_equity:.2f})"
+                )
+    
+    def check_circuit_breaker(self, current_equity: float) -> Tuple[bool, str]:
+        """
+        Check if circuit breaker should halt trading.
+        
+        Args:
+            current_equity: Current account equity
+            
+        Returns:
+            Tuple of (trading_allowed, message)
+        """
+        # Update drawdown tracking
+        self.update_drawdown(current_equity)
+        
+        # Check if already halted
+        if self.trading_halted:
+            return False, f"Trading halted: {self.halt_reason}"
+        
+        # Circuit breaker: configurable drawdown threshold
+        MAX_DRAWDOWN_THRESHOLD = config.MAX_DRAWDOWN_THRESHOLD
+        
+        if self.current_drawdown >= MAX_DRAWDOWN_THRESHOLD:
+            self.trading_halted = True
+            self.halt_reason = (
+                f"Maximum drawdown exceeded: {self.current_drawdown*100:.2f}% "
+                f"(Threshold: {MAX_DRAWDOWN_THRESHOLD*100:.0f}%)"
+            )
+            trading_logger.error(f"🚨 CIRCUIT BREAKER TRIGGERED: {self.halt_reason}")
+            self.risk_alerts.append({
+                'type': 'CIRCUIT_BREAKER',
+                'message': self.halt_reason,
+                'timestamp': datetime.now(),
+                'drawdown': self.current_drawdown
+            })
+            return False, self.halt_reason
+        
+        return True, f"Drawdown: {self.current_drawdown*100:.2f}%"
+    
+    def reset_circuit_breaker(self) -> None:
+        """Reset circuit breaker (use with caution!)."""
+        if self.trading_halted:
+            trading_logger.warning("Circuit breaker reset - trading resumed")
+        self.trading_halted = False
+        self.halt_reason = None
+    
     def reset_daily_limits(self):
-        """Reset daily risk tracking."""
-        self.daily_start_equity = None
+        """Reset daily tracking and limits."""
+        self.set_daily_start_equity(None)
         self.daily_trades = []
         self.risk_alerts = []
-        trading_logger.info("Daily risk limits reset")
+        
+        # Reset trade limiting (IMPORTANT - prevents carrying over limits)
+        self.daily_trade_count = 0  
+        self.last_trade_times = {}
+        
+        trading_logger.info("Daily limits reset (equity, trades, cooldowns)")
+    
+    def reset_daily_tracking(self):
+        """Alias for reset_daily_limits for compatibility."""
+        self.reset_daily_limits()

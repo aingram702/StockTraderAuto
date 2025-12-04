@@ -292,6 +292,163 @@ class AlpacaTrader:
                     system_logger.error(f"Failed to place bracket order: {str(e)}")
                     return None
     
+    def place_limit_order(
+        self,
+        symbol: str,
+        quantity: int,
+        side: str,
+        limit_price: float,
+        time_in_force: str = 'day'
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Place a limit order.
+        
+        Args:
+            symbol: Stock symbol
+            quantity: Number of shares
+            side: 'buy' or 'sell'
+            limit_price: Limit price for the order
+            time_in_force: 'day', 'gtc', 'ioc', 'fok'
+            
+        Returns:
+            Order details if successful
+        """
+        try:
+            order_data = {
+                'symbol': symbol,
+                'qty': quantity,
+                'side': side,
+                'type': 'limit',
+                'limit_price': limit_price,
+                'time_in_force': time_in_force
+            }
+            
+            response = self._make_api_call(
+                'POST',
+                '/v2/orders',
+                data=order_data
+            )
+            
+            trading_logger.info(
+                f"Limit order placed: {side.upper()} {quantity} {symbol} @ ${limit_price:.2f}"
+            )
+            
+            return response
+            
+        except Exception as e:
+            trading_logger.error(f"Failed to place limit order: {e}")
+            return None
+    
+    def place_stop_limit_order(
+        self,
+        symbol: str,
+        quantity: int,
+        side: str,
+        stop_price: float,
+        limit_price: float,
+        time_in_force: str = 'day'
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Place a stop-limit order.
+        
+        Args:
+            symbol: Stock symbol
+            quantity: Number of shares
+            side: 'buy' or 'sell'
+            stop_price: Stop trigger price
+            limit_price: Limit price once stop is triggered
+            time_in_force: 'day', 'gtc', 'ioc', 'fok'
+            
+        Returns:
+            Order details if successful
+        """
+        try:
+            order_data = {
+                'symbol': symbol,
+                'qty': quantity,
+                'side': side,
+                'type': 'stop_limit',
+                'stop_price': stop_price,
+                'limit_price': limit_price,
+                'time_in_force': time_in_force
+            }
+            
+            response = self._make_api_call(
+                'POST',
+                '/v2/orders',
+                data=order_data
+            )
+            
+            trading_logger.info(
+                f"Stop-limit order: {side.upper()} {quantity} {symbol} "
+                f"stop=${stop_price:.2f} limit=${limit_price:.2f}"
+            )
+            
+            return response
+            
+        except Exception as e:
+            trading_logger.error(f"Failed to place stop-limit order: {e}")
+            return None
+    
+    def cancel_order(self, order_id: str) -> bool:
+        """
+        Cancel an open order.
+        
+        Args:
+            order_id: Order ID to cancel
+            
+        Returns:
+            True if successful
+        """
+        try:
+            self._make_api_call('DELETE', f'/v2/orders/{order_id}')
+            trading_logger.info(f"Order {order_id} cancelled")
+            return True
+            
+        except Exception as e:
+            trading_logger.error(f"Failed to cancel order {order_id}: {e}")
+            return False
+    
+    def get_open_orders(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Get all open orders.
+        
+        Args:
+            symbol: Optional symbol to filter by
+            
+        Returns:
+            List of open orders
+        """
+        try:
+            params = {'status': 'open'}
+            if symbol:
+                params['symbols'] = symbol
+            
+            orders = self._make_api_call('GET', '/v2/orders', params=params)
+            return orders or []
+            
+        except Exception as e:
+            trading_logger.error(f"Failed to get open orders: {e}")
+            return []
+    
+    def get_order_history(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """
+        Get order history.
+        
+        Args:
+            limit: Maximum number of orders to return
+            
+        Returns:
+            List of order dictionaries
+        """
+        try:
+            params = {'status': 'all', 'limit': limit}
+            orders = self._make_api_call('GET', '/v2/orders', params=params)
+            return orders or []
+        except Exception as e:
+            trading_logger.error(f"Failed to get order history: {e}")
+            return []
+    
     def _format_order(self, order) -> Dict[str, Any]:
         """Format order response"""
         return {
@@ -381,7 +538,7 @@ class AlpacaTrader:
     
     def close_position(self, symbol: str) -> bool:
         """
-        Close a position completely.
+        Close a position completely (handles bracket orders properly).
         
         Args:
             symbol: Symbol to close
@@ -390,11 +547,32 @@ class AlpacaTrader:
             True if successful
         """
         try:
-            self._execute_with_retry(self.api.close_position, symbol)
-            trading_logger.info(f"Position closed: {symbol}")
+            # CRITICAL: First cancel all open orders for this symbol
+            # This includes bracket order legs (take-profit and stop-loss)
+            trading_logger.info(f"Cancelling all orders for {symbol} before closing position...")
+            try:
+                open_orders = self.get_orders(status='open')
+                for order in open_orders:
+                    if order.get('symbol') == symbol:
+                        try:
+                            self.cancel_order(order['id'])
+                            trading_logger.info(f"Cancelled order {order['id']} for {symbol}")
+                        except Exception as e:
+                            system_logger.warning(f"Failed to cancel order {order['id']}: {e}")
+            except Exception as e:
+                system_logger.warning(f"Error getting/cancelling orders for {symbol}: {e}")
+            
+            # Now close the position using Alpaca's API
+            trading_logger.info(f"Closing position for {symbol}...")
+            response = self._execute_with_retry(
+                lambda: self.api.close_position(symbol)
+            )
+            trading_logger.info(f"✓ Position closed: {symbol}")
             return True
+            
         except Exception as e:
-            system_logger.error(f"Failed to close position {symbol}: {str(e)}")
+            error_msg = str(e)
+            system_logger.error(f"Failed to close position {symbol}: {error_msg}")
             return False
     
     def close_all_positions(self) -> bool:

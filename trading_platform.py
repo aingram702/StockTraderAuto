@@ -25,7 +25,8 @@ from risk_manager import RiskManager, RiskLimits, RiskException
 from notification_system import notification_system, NotificationLevel
 from market_hours import market_hours
 from transaction_viewer import open_transaction_viewer
-from chart_components import PortfolioChart
+from chart_components import PortfolioChart, PriceChart, PerformanceMetrics
+from ui_utils import ToolTip, StatusBar
 
 # Ensure required directories exist
 config.ensure_directories()
@@ -76,9 +77,6 @@ class TradingPlatform(ctk.CTk):
         # Check for saved credentials
         self.check_saved_credentials()
         
-        # Start update loop
-        self.after(config.REFRESH_INTERVAL, self.process_updates)
-        
         # NOTE: Auto-refresh will start after connecting to Alpaca
         # Starting threads before connection causes freeze
         # See connect_to_alpaca() method
@@ -115,6 +113,16 @@ class TradingPlatform(ctk.CTk):
         self.setup_auto_trading_tab()
         self.setup_analytics_tab()
         self.setup_settings_tab()
+        
+        # Status bar at bottom (NEW)
+        self.status_bar = StatusBar(self)
+        self.status_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=0, pady=0)
+        
+        # Default to Dashboard tab
+        self.tabview.set("Dashboard")
+        
+        # Start processing updates
+        self.after(100, self.process_updates)
         
         # Keyboard shortcuts (after all widgets created)
         self.bind("<Control-r>", lambda e: self.refresh_data())
@@ -211,6 +219,7 @@ class TradingPlatform(ctk.CTk):
             command=self.refresh_data
         )
         self.refresh_btn.grid(row=5, column=0, padx=20, pady=5)
+        ToolTip(self.refresh_btn, "Manually refresh account data and positions")
         
         self.scan_btn = ctk.CTkButton(
             self.sidebar_frame,
@@ -218,6 +227,15 @@ class TradingPlatform(ctk.CTk):
             command=self.scan_markets
         )
         self.scan_btn.grid(row=6, column=0, padx=20, pady=5)
+        ToolTip(self.scan_btn, "Scan all watchlist stocks for trading opportunities")
+
+        self.orders_queue_btn = ctk.CTkButton(
+            self.sidebar_frame,
+            text="📋 Orders & Queue",
+            command=self.show_orders_queue
+        )
+        self.orders_queue_btn.grid(row=7, column=0, padx=20, pady=5)
+        ToolTip(self.orders_queue_btn, "View pending orders and queued trades")
         
         self.emergency_stop_btn = ctk.CTkButton(
             self.sidebar_frame,
@@ -226,21 +244,22 @@ class TradingPlatform(ctk.CTk):
             hover_color="darkred",
             command=self.emergency_stop
         )
-        self.emergency_stop_btn.grid(row=7, column=0, padx=20, pady=5)
+        self.emergency_stop_btn.grid(row=8, column=0, padx=20, pady=10)
+        ToolTip(self.emergency_stop_btn, "Close all positions immediately and halt trading")
         
         # Appearance mode
         ctk.CTkLabel(
             self.sidebar_frame,
             text="Appearance",
             font=ctk.CTkFont(size=12)
-        ).grid(row=11, column=0, padx=20, pady=(20, 5))
+        ).grid(row=9, column=0, padx=20, pady=(20, 5))
         
         self.appearance_mode = ctk.CTkOptionMenu(
             self.sidebar_frame,
             values=["Dark", "Light", "System"],
             command=self.change_appearance_mode
         )
-        self.appearance_mode.grid(row=12, column=0, padx=20, pady=(0, 20))
+        self.appearance_mode.grid(row=10, column=0, padx=20, pady=(0, 20))
         self.appearance_mode.set("Dark")
     
     def setup_dashboard_tab(self):
@@ -261,7 +280,6 @@ class TradingPlatform(ctk.CTk):
             font=ctk.CTkFont(size=16, weight="bold")
         ).pack(pady=10)
         
-        # Market status
         self.market_status_text = ctk.CTkTextbox(market_frame, height=200)
         self.market_status_text.pack(padx=10, pady=10, fill="both", expand=True)
         
@@ -630,11 +648,19 @@ class TradingPlatform(ctk.CTk):
         tab = self.tabview.tab("Analytics")
         
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure((0, 1), weight=1)
+        tab.grid_rowconfigure((0, 1, 2), weight=1)
+        
+        # Risk Dashboard (NEW)
+        risk_frame = ctk.CTkFrame(tab)
+        risk_frame.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+        
+        from risk_visualization import RiskDashboard
+        self.risk_dashboard = RiskDashboard(risk_frame)
+        self.risk_dashboard.pack(padx=10, pady=10, fill="both", expand=True)
         
         # Performance metrics
         metrics_frame = ctk.CTkFrame(tab)
-        metrics_frame.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+        metrics_frame.grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
         
         ctk.CTkLabel(
             metrics_frame,
@@ -681,18 +707,19 @@ class TradingPlatform(ctk.CTk):
         )
         self.total_trades_label.pack(pady=5)
         
-        # Equity curve chart
+        # Enhanced Drawdown Chart (NEW)
         chart_frame = ctk.CTkFrame(tab)
-        chart_frame.grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
+        chart_frame.grid(row=2, column=0, padx=10, pady=10, sticky="nsew")
         
         ctk.CTkLabel(
             chart_frame,
-            text="📈 Equity Curve",
+            text="📈 Equity Curve & Drawdown Analysis",
             font=ctk.CTkFont(size=16, weight="bold")
         ).pack(pady=10)
         
-        # Initialize portfolio chart
-        self.equity_chart = PortfolioChart(chart_frame, width=10, height=4)
+        # Initialize enhanced drawdown chart
+        from risk_visualization import DrawdownChart
+        self.equity_chart = DrawdownChart(chart_frame, width=12, height=5)
         self.equity_chart.pack(padx=10, pady=10, fill="both", expand=True)
     
     def setup_settings_tab(self):
@@ -805,7 +832,7 @@ class TradingPlatform(ctk.CTk):
                 pass
     
     def connect_to_alpaca(self):
-        """Connect to Alpaca broker"""
+        """Connect to Alpaca broker with loading indicator"""
         api_key = self.api_key_entry.get().strip()
         api_secret = self.api_secret_entry.get().strip()
         paper = self.paper_trading_var.get()
@@ -814,28 +841,89 @@ class TradingPlatform(ctk.CTk):
             messagebox.showerror("Error", "Please enter API credentials")
             return
         
+        # Show loading indicator
+        loading_window = ctk.CTkToplevel(self)
+        loading_window.title("Loading...")
+        loading_window.geometry("400x200")
+        loading_window.transient(self)
+        loading_window.grab_set()
+        
+        # Center the loading window
+        loading_window.update_idletasks()
+        x = (loading_window.winfo_screenwidth() // 2) - (400 // 2)
+        y = (loading_window.winfo_screenheight() // 2) - (200 // 2)
+        loading_window.geometry(f"400x200+{x}+{y}")
+        
+        # Loading content
+        ctk.CTkLabel(
+            loading_window,
+            text="🔄 Connecting to Alpaca...",
+            font=ctk.CTkFont(size=16, weight="bold")
+        ).pack(pady=20)
+        
+        progress_label = ctk.CTkLabel(
+            loading_window,
+            text="Initializing connection...",
+            font=ctk.CTkFont(size=12)
+        )
+        progress_label.pack(pady=10)
+        
+        progress_bar = ctk.CTkProgressBar(loading_window, width=300)
+        progress_bar.pack(pady=20)
+        progress_bar.set(0.1)
+        
+        def update_progress(message, value):
+            """Update loading progress."""
+            progress_label.configure(text=message)
+            progress_bar.set(value)
+            loading_window.update()
+        
         try:
-            # Initialize trader
+            # Connect to Alpaca
+            update_progress("Connecting to Alpaca API...", 0.2)
             self.trader = AlpacaTrader(api_key, api_secret, paper=paper)
             
+            update_progress("Verifying account...", 0.4)
+            account_info = self.trader.get_account_info()
+            
             # Initialize strategy engine
+            update_progress("Initializing strategy engine...", 0.5)
             self.strategy_engine = StrategyEngine(self.trader, self.data_manager)
             
-            # Determine connection mode
-            mode = 'PAPER' if paper else 'LIVE'
-
-            # Update UI
-            self.status_label.configure(
-                text=f"● Connected ({mode})",
-                text_color="green"
-            )
+            # Initialize risk manager
+            update_progress("Setting up risk management...", 0.6)
+            if not hasattr(self, 'risk_manager') or self.risk_manager is None:
+                self.risk_manager = RiskManager()
+            self.risk_manager.set_daily_start_equity(account_info['equity'])
             
-            # Start auto-refresh threads now that we're connected
+            # Load initial data
+            update_progress("Loading market data...", 0.7)
+            self.refresh_data()
+            
+            # Start auto-refresh threads
+            update_progress("Starting auto-refresh...", 0.9)
             if self.auto_refresh_active and not self.auto_refresh_thread:
                 self.start_auto_refresh_threads()
             
+            update_progress("Complete! 🎉", 1.0)
+            
+            # Determine connection mode
+            mode = 'PAPER' if paper else 'LIVE'
+            
+            # Update UI
+            self.status_label.configure(
+                text=f"● Connected ({mode})",
+                text_color="green" if mode == "LIVE" else "orange"
+            )
+            
+            # Update status bar
+            if hasattr(self, 'status_bar'):
+                self.status_bar.set_connection(connected=True, mode=mode)
+                self.status_bar.set_status(f"Connected to Alpaca ({mode} trading)", "success")
+            
             # Save credentials if checked
             if self.save_creds_var.get():
+                update_progress("Saving credentials...", 0.95)
                 with open('credentials.enc', 'w') as f:
                     json.dump({
                         'api_key': api_key,
@@ -843,13 +931,22 @@ class TradingPlatform(ctk.CTk):
                         'paper': paper
                     }, f)
             
-            # Refresh data
-            self.refresh_data()
+            # Small delay then close loading window
+            self.after(500, loading_window.destroy)
             
-            messagebox.showinfo("Success", "Connected to Alpaca successfully!")
+            messagebox.showinfo(
+                "Success",
+                f"Connected to Alpaca ({mode} trading)\nAccount ready for trading!"
+            )
             
         except Exception as e:
-            messagebox.showerror("Connection Error", str(e))
+            loading_window.destroy()
+            error_msg = str(e)
+            messagebox.showerror(
+                "Connection Error",
+                f"Failed to connect to Alpaca:\n{error_msg}"
+            )
+            system_logger.error(f"Alpaca connection failed: {error_msg}")
     
     def refresh_data(self):
         """Refresh all account data"""
@@ -890,6 +987,45 @@ class TradingPlatform(ctk.CTk):
         except Exception as e:
             system_logger.error(f"Refresh error: {str(e)}")
             self.update_queue.put(('error', f"Refresh failed: {str(e)}"))
+    
+    def show_orders_queue(self):
+        """Show Orders & Queue window."""
+        try:
+            # Import here to avoid circular imports
+            from orders_queue_panel import OrdersQueuePanel
+            
+            system_logger.info("Opening Orders & Queue window...")
+            
+            # Create window
+            queue_window = ctk.CTkToplevel(self)
+            queue_window.title("Orders & Queue")
+            queue_window.geometry("700x600")
+            
+            # Center window
+            queue_window.update_idletasks()
+            x = (queue_window.winfo_screenwidth() // 2) - (700 // 2)
+            y = (queue_window.winfo_screenheight() // 2) - (600 // 2)
+            queue_window.geometry(f"700x600+{x}+{y}")
+            
+            # Create panel
+            panel = OrdersQueuePanel(
+                queue_window,
+                trader=self.trader,
+                strategy_engine=self.strategy_engine
+            )
+            panel.pack(fill="both", expand=True, padx=10, pady=10)
+            
+            # Initial refresh
+            panel.refresh()
+            
+            system_logger.info("Orders & Queue window opened successfully")
+            
+        except Exception as e:
+            error_msg = f"Failed to open Orders & Queue window: {e}"
+            system_logger.error(error_msg)
+            import traceback
+            system_logger.error(traceback.format_exc())
+            messagebox.showerror("Error", error_msg)
     
     def scan_markets(self):
         """Scan markets for trading opportunities"""
@@ -1060,7 +1196,63 @@ class TradingPlatform(ctk.CTk):
         )
         
         if response:
-            threading.Thread(target=self._close_position_thread, args=(symbol,), daemon=True).start()
+            self.close_position_action(symbol)
+    
+    def close_position_action(self, symbol: str):
+        """Close a position using Alpaca's close_position API"""
+        if not self.trader:
+            messagebox.showwarning("Warning", "Not connected to broker")
+            return
+        
+        try:
+            # Get position info
+            positions = self.trader.get_positions()
+            position = next((p for p in positions if p['symbol'] == symbol), None)
+            
+            if not position:
+                messagebox.showwarning("Warning", f"No position found for {symbol}")
+                return
+            
+            # Confirm with user
+            qty = position['quantity']
+            current_price = position['current_price']
+            unrealized_pl = position['unrealized_pl']
+            
+            msg = (
+                f"Close {symbol} position?\n\n"
+                f"Quantity: {qty} shares\n"
+                f"Current Price: ${current_price:.2f}\n"
+                f"Unrealized P&L: ${unrealized_pl:+,.2f}\n\n"
+                f"This will close the position and cancel all associated orders."
+            )
+            
+            if not messagebox.askyesno("Confirm Close", msg):
+                return
+            
+            # Use Alpaca's close_position API (handles bracket orders properly)
+            success = self.trader.close_position(symbol)
+            
+            if success:
+                messagebox.showinfo(
+                    "Success",
+                    f"Position {symbol} closed successfully!\nP&L: ${unrealized_pl:+,.2f}"
+                )
+                
+                # Remove from position tracker if exists
+                if hasattr(self, 'strategy_engine') and self.strategy_engine:
+                    self.strategy_engine.position_tracker.remove_position(symbol)
+                
+                # Refresh data
+                self.refresh_data()
+            else:
+                messagebox.showerror(
+                    "Error",
+                    f"Failed to close position {symbol}\nCheck logs for details"
+                )
+                
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to close position: {str(e)}")
+            system_logger.error(f"Error closing position {symbol}: {e}")
     
     def _close_position_thread(self, symbol):
         """Background thread for closing position"""
@@ -1287,6 +1479,9 @@ class TradingPlatform(ctk.CTk):
                     self.auto_log.see("end")
                     self.activity_text.insert("end", data)
                     self.activity_text.see("end")
+                    # Update status bar
+                    if hasattr(self, 'status_bar') and data.strip():
+                        self.status_bar.set_status(data.strip(), "info")
                 
                 elif update_type == 'equity_chart':
                     # Update equity curve chart
@@ -1311,9 +1506,14 @@ class TradingPlatform(ctk.CTk):
                         total_trades = stats.get('total_trades', 0)
                         self.total_trades_label.configure(text=str(total_trades))
                 
+                elif update_type == "risk_dashboard":
+                    # Update risk dashboard
+                    if hasattr(self, 'risk_dashboard'):
+                        self.risk_dashboard.update(data)
+                
                 elif update_type == 'error':
                     messagebox.showerror("Error", data)
-                
+        
         except queue.Empty:
             pass
         
@@ -1499,6 +1699,17 @@ class TradingPlatform(ctk.CTk):
                         'total_trades': stats.get('total_trades', 0)
                     }
                     self.update_queue.put(('performance_metrics', performance_stats))
+                
+                # Update risk dashboard with latest risk report
+                if hasattr(self, 'trader') and self.trader.api:
+                    try:
+                        account = self.trader.get_account_info()
+                        positions = self.trader.get_positions()
+                        if account and hasattr(self, 'strategy_engine'):
+                            risk_report = self.strategy_engine.risk_manager.get_risk_report(account, positions)
+                            self.update_queue.put(('risk_dashboard', risk_report))
+                    except Exception as e:
+                        system_logger.debug(f"Could not update risk dashboard: {str(e)}")
                 
                 system_logger.debug(f"Analytics charts updated with {len(snapshots)} data points")
             else:
@@ -1721,6 +1932,10 @@ class TradingPlatform(ctk.CTk):
                     
                     # Update analytics charts
                     self.update_analytics_charts()
+                    
+                    # Monitor positions and update trailing stops (NEW)
+                    if hasattr(self, 'strategy_engine') and self.strategy_engine:
+                        self.strategy_engine.monitor_positions()
                     
                     system_logger.debug("Auto-refresh: Data updated")
                     

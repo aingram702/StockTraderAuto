@@ -14,6 +14,8 @@ import pandas as pd
 
 import config
 from logger import trading_logger, system_logger
+from position_tracker import PositionTracker
+from trade_queue import TradeQueue
 
 
 class StrategyEngine:
@@ -38,11 +40,17 @@ class StrategyEngine:
         self.stop_loss = config.DEFAULT_STOP_LOSS
         self.take_profit = config.DEFAULT_TAKE_PROFIT
         
+        # Position tracking for trailing stops (NEW)
+        self.position_tracker = PositionTracker()
+        
+        # Trade queue for after-hours orders (NEW)
+        self.trade_queue = TradeQueue()
+        
         # Performance tracking
         self.signals_generated = 0
         self.trades_executed = 0
         
-        system_logger.info("Strategy engine initialized")
+        system_logger.info("Strategy engine initialized with trailing stops and trade queue")
     
     def update_parameters(
         self,
@@ -163,6 +171,27 @@ class StrategyEngine:
             score = 0
             signals = []
             confidence_factors = []
+            
+            # ENHANCED ENTRY FILTERS (NEW - improves win rate)
+            
+            # Volume Confirmation Filter
+            volume_confirmed = latest['Volume'] >= latest['Volume_SMA'] * config.MIN_VOLUME_MULTIPLE
+            if not volume_confirmed and config.REQUIRE_VOLUME_CONFIRMATION:
+                # Insufficient volume - likely false breakout
+                return None
+            
+            # ADX Rising Filter (trend is strengthening, not weakening)
+            if len(df) >= 3:
+                prev_adx = df.iloc[-2]['ADX']
+                prev_prev_adx = df.iloc[-3]['ADX']
+                adx_rising = latest['ADX'] > prev_adx and prev_adx >= prev_prev_adx
+            else:
+                adx_rising = True  # Not enough data, allow trade
+            
+            if not adx_rising and config.REQUIRE_ADX_RISING:
+                # ADX falling - trend weakening, avoid entry
+                signals.append(f"ADX falling ({latest['ADX']:.1f}→{prev_adx:.1f}) - skip")
+                return None
             
             # ADX Trend Strength Filter (CRITICAL - filters weak trends)
             adx_value = latest['ADX']
@@ -305,6 +334,140 @@ class StrategyEngine:
             system_logger.error(f"Error generating signal for {symbol}: {str(e)}")
             return None
     
+    def monitor_positions(self):
+        """
+        Monitor open positions and update trailing stops.
+        
+        Called periodically to update trailing stops and execute exits.
+        """
+        try:
+            if not hasattr(self, 'position_tracker'):
+                return
+            
+            tracked_symbols = self.position_tracker.get_all_positions()
+            if not tracked_symbols:
+                return  # No positions to monitor
+            
+            for symbol in tracked_symbols:
+                try:
+                    # Get current price
+                    quote = self.trader.get_quote(symbol)
+                    if not quote:
+                        continue
+                    
+                    current_price = float(quote['price'])
+                    
+                    # Update position and check for stop hit
+                    update_info = self.position_tracker.update_position(symbol, current_price)
+                    
+                    if update_info:
+                        # Check for partial profit target hit (NEW)
+                        if update_info.get('partial_target_hit'):
+                            partial_qty = update_info.get('partial_qty')
+                            exit_price = update_info.get('exit_price')
+                            partial_pnl = update_info.get('partial_pnl', 0)
+                            
+                            trading_logger.info(
+                                f"💰 Partial profit target for {symbol} - selling {partial_qty} shares @ ${exit_price:.2f}"
+                            )
+                            
+                            try:
+                                # Execute partial exit
+                                order = self.trader.place_order(
+                                    symbol=symbol,
+                                    quantity=partial_qty,
+                                    side='sell',
+                                    order_type='market'
+                                )
+                                
+                                trading_logger.info(
+                                    f"✅ Partial exit {symbol}: Sold {partial_qty} shares @ ${exit_price:.2f} "
+                                    f"(Profit: ${partial_pnl:.2f}). Remaining position trails with stop."
+                                )
+                                
+                                # Update position quantity in tracker
+                                pos_info = self.position_tracker.get_position_info(symbol)
+                                if pos_info:
+                                    remaining_qty = pos_info['quantity'] - partial_qty
+                                    self.position_tracker.update_quantity(symbol, remaining_qty)
+                                
+                            except Exception as e:
+                                trading_logger.error(f"Failed to execute partial exit for {symbol}: {e}")
+                        
+                        # Check if stop was hit
+                        elif update_info.get('stop_hit'):
+                            trading_logger.warning(
+                                f"🛑 Trailing stop HIT for {symbol} at ${current_price:.2f}"
+                            )
+                            
+                            # Get position details
+                            pos_info = self.position_tracker.get_position_info(symbol)
+                            if pos_info:
+                                quantity = pos_info['quantity']
+                                
+                                # Execute exit
+                                try:
+                                    order = self.trader.place_order(
+                                        symbol=symbol,
+                                        quantity=quantity,
+                                        side='sell',
+                                        order_type='market'
+                                    )
+                                    
+                                    pnl = update_info.get('pnl', 0)
+                                    trading_logger.info(
+                                        f"✅ Exited {symbol}: {quantity} shares @ ${current_price:.2f} "
+                                        f"(P&L: ${pnl:.2f})"
+                                    )
+                                    
+                                    # Remove from tracker
+                                    self.position_tracker.remove_position(symbol)
+                                    
+                                except Exception as e:
+                                    trading_logger.error(f"Failed to execute stop exit for {symbol}: {e}")
+                        
+                        # Stop was raised (locked in more profit)
+                        elif update_info.get('new_stop'):
+                            locked_profit = update_info.get('locked_profit', 0)
+                            system_logger.debug(
+                                f"📈 {symbol}: Stop raised to ${update_info['new_stop']:.2f} "
+                                f"(Locked: ${locked_profit:.2f})"
+                            )
+                            
+                except Exception as e:
+                    system_logger.error(f"Error monitoring {symbol}: {e}")
+                    continue
+            
+        except Exception as e:
+            system_logger.error(f"Error in monitor_positions: {e}")
+    
+    def execute_queued_trades(self):
+        """
+        Execute all queued trades (to be called at market open).
+        
+        Returns:
+            Number of trades executed
+        """
+        try:
+            if not hasattr(self, 'trade_queue'):
+                return 0
+            
+            executed_count = self.trade_queue.execute_all_pending(self.trader)
+            
+            if executed_count > 0:
+                trading_logger.info(
+                    f"🚀 Executed {executed_count} queued trades at market open"
+                )
+                
+                # Clear executed trades from queue
+                self.trade_queue.clear_executed()
+            
+            return executed_count
+            
+        except Exception as e:
+            system_logger.error(f"Error executing queued trades: {e}")
+            return 0
+    
     def scan_opportunities(self) -> List[Dict[str, Any]]:
         """
         Scan stock universe for trading opportunities.
@@ -428,6 +591,23 @@ class StrategyEngine:
                                 f"TP: ${take_profit:.2f}, SL: ${stop_loss:.2f})"
                             )
                         else:
+                            # Check if market is open (NEW - queue if closed)
+                            if not self.trade_queue.is_market_open():
+                                # Queue trade for market open
+                                self.trade_queue.add_trade(
+                                    symbol=symbol,
+                                    quantity=qty,
+                                    side='buy',
+                                    price=price,
+                                    stop_loss=stop_loss,
+                                    take_profit=take_profit,
+                                    reason="Market closed"
+                                )
+                                trading_logger.info(
+                                    f"⏰ Trade queued (market closed): BUY {qty} {symbol} @ ${price:.2f}"
+                                )
+                                continue
+                            
                             try:
                                 # Place bracket order with ATR-based stops
                                 order = self.trader.place_bracket_order(
@@ -451,12 +631,21 @@ class StrategyEngine:
                                     'order_id': order['id']
                                 })
                                 
+                                # Track position for trailing stops (NEW)
+                                self.position_tracker.add_position(
+                                    symbol=symbol,
+                                    entry_price=price,
+                                    quantity=qty,
+                                    atr=atr,
+                                    initial_stop=stop_loss
+                                )
+                                
                                 current_symbols.add(symbol)
                                 self.trades_executed += 1
                                 
                                 trading_logger.info(
                                     f"✓ EXECUTED: BUY {qty} {symbol} @ ${price:.2f} "
-                                    f"(ADX: {opp.get('adx', 0):.1f}, ATR: {atr_percent:.1f}%)"
+                                    f"(ADX: {opp.get('adx', 0):.1f}, ATR: {atr_percent:.1f}%) - Trailing stops active"
                                 )
                                 
                             except Exception as e:
